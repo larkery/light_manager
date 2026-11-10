@@ -11,10 +11,12 @@ _LOGGER = logging.getLogger(__name__)
 
 from .interceptor import setup_service_call_interceptor
 
-from homeassistant.helpers.target import async_extract_referenced_entity_ids, TargetSelectorData
+from homeassistant.helpers.target import async_extract_referenced_entity_ids, TargetSelection
 
 import homeassistant.util.dt as dt_util
-from homeassistant.helpers.sun import get_astral_location
+from homeassistant.helpers.sun import get_astral_observer
+from astral import sun as astral_sun
+
 from homeassistant.components.light import (
     ATTR_BRIGHTNESS,
     ATTR_BRIGHTNESS_PCT,
@@ -356,19 +358,19 @@ def curve(times, params):
     return int(minimum + (maximum - minimum) * x)
 
 def get_times(hass):
-    now = dt_util.utcnow() #await self.hass.async_add_executor_job(dt_util.utcnow)
-    loc, _ = get_astral_location(hass)
-    today = now.replace(hour = 0, minute = 0, second = 0)
-    sunrise = loc.sunrise(today)
-    sunset = loc.sunset(today)
-    noon = loc.noon(today)
+    tz = dt_util.get_default_time_zone()
+    now = dt_util.now()                 # local time, not UTC
+    observer = get_astral_observer(hass)
+    today = now.date()
 
-    sunrise = (sunrise.hour + sunrise.minute / 60) / 24
-    sunset = (sunset.hour + sunset.minute / 60) / 24
-    noon = (noon.hour + noon.minute / 60) / 24
-    now = (now.hour + now.minute / 60) / 24
+    sunrise = astral_sun.sunrise(observer, today, tzinfo=tz)
+    sunset = astral_sun.sunset(observer, today, tzinfo=tz)
+    noon = astral_sun.noon(observer, today, tzinfo=tz)
 
-    return (now, sunrise, noon, sunset)
+    def frac(t):
+        return (t.hour + t.minute / 60) / 24
+
+    return (frac(now), frac(sunrise), frac(noon), frac(sunset))
 
 ##################### poking about in zha ##########
 
@@ -428,7 +430,7 @@ def needs_split(data):
 async def expand_target(data):
     selected = async_extract_referenced_entity_ids(
         hass,
-        TargetSelectorData(data)
+        TargetSelection(data)
     )
 
     data.pop('area_id', None)
@@ -635,3 +637,50 @@ def cleanup():
     global interceptors
     for i in interceptors: i()
     interceptors = []
+
+
+@service('light.change_brightness')
+def change(lights = [], delta_brightness = 0):
+    """yaml
+name: Change brightness
+fields:
+    lights:
+        required: true
+        selector:
+            entity:
+                filter:
+                    domain: light
+                multiple: true
+    delta_brightness:
+        required: true
+        default: 5
+        selector:
+          number:
+            min: -100
+            max: 100
+    """
+
+    ## todo optimise
+    tgt = []
+    br = None
+    current_state = {}
+    target_state = {}
+    for e in zha_expand(lights):
+        cur = state.get(e)
+        if cur == 'on':
+            tgt.append(e)
+            cur = float(cur.brightness)
+            current_state[e] = cur
+            if not(br):
+                br = cur
+            elif delta_brightness < 0:
+                br = min(br, cur)
+            else:
+                br = max(br, cur)
+    t = float(br) + float(delta_brightness)
+    for e in current_state:
+        target_state[e] = t
+    actions = reconcile(current_state, target_state)
+    if len(actions):
+        light.turn_on(entity_id = list(actions.keys()),
+                      brightness = t)
