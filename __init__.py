@@ -51,13 +51,17 @@ lightsets = {}
 
 # light entity -> stuff
 managed_lights = {}
-# A group command is flooded to every router (~31 here), costing about as
-# much airtime as 9 unicasts, so the periodic updates only use a group when
-# it replaces at least this many commands. They are paced (see update), so
-# sending unicasts doesn't burst the coordinator. Commands someone asked
-# for, and forced updates, still use any group: there the lights changing
-# together matters more.
-BACKGROUND_MIN_GROUP = 9
+# A group command is flooded: every router rebroadcasts it, about twice
+# each. Captures measured ~64 transmissions per group command against ~4
+# per unicast (command plus APS ack), so a group only saves airtime when it
+# replaces about 15 commands. No group here is that big, so the periodic
+# updates (paced, see update) in effect never use one. For commands someone
+# asked for, and forced updates, airtime hardly matters; the trade is a
+# burst of floods, which can overflow the routers' broadcast tables,
+# against unicasts arriving FANOUT_STAGGER apart. A group is used when it
+# replaces at least USER_MIN_GROUP commands.
+BACKGROUND_MIN_GROUP = 16
+USER_MIN_GROUP = 4
 
 # Gap between the extra commands the interceptor sends after the one it
 # rewrites, so they don't all queue at the coordinator at once.
@@ -307,7 +311,7 @@ def update(now = None, force = False, transition = 0):
             target_states[name] = set_states[ml["lightset"]] # or the set state
 
     actions = reconcile(current_states, target_states,
-                        min_group = 2 if force else BACKGROUND_MIN_GROUP)
+                        min_group = USER_MIN_GROUP if force else BACKGROUND_MIN_GROUP)
 
     log.debug(f"AIM FOR {target_states} execute {actions}")
 
@@ -329,7 +333,7 @@ def update(now = None, force = False, transition = 0):
         task.sleep(0.4)
 
 @pyscript_compile
-def reconcile(current_states, target_states, min_group = 2):
+def reconcile(current_states, target_states, min_group = USER_MIN_GROUP):
     (g2l, l2g) = zha_group_map()
     actions = {}
     action_entity = {}
