@@ -61,7 +61,7 @@ BACKGROUND_MIN_GROUP = 9
 
 # Gap between the extra commands the interceptor sends after the one it
 # rewrites, so they don't all queue at the coordinator at once.
-FANOUT_STAGGER = 0.15
+FANOUT_STAGGER = 0.05
 
 # Lightset targets move in steps too small to see, and a light counts as
 # already there when it is within the tolerance. Bulbs store colour
