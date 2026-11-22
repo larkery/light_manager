@@ -2,7 +2,7 @@
 ## implement interceptor functions to lock + latch
 ## add service call to lock / latch
 ## add service call to unlock / unlatch
-## ZIGTIMISE
+## ZIGTIMISE (see BACKGROUND_MIN_GROUP before adding groups)
 ## Merge in on/off stuff?
 ## Add transitions? Split commands in interceptor?
 import asyncio
@@ -51,6 +51,18 @@ lightsets = {}
 
 # light entity -> stuff
 managed_lights = {}
+# A group command is flooded to every router (~31 here), costing about as
+# much airtime as 9 unicasts, so the periodic updates only use a group when
+# it replaces at least this many commands. They are paced (see update), so
+# sending unicasts doesn't burst the coordinator. Commands someone asked
+# for, and forced updates, still use any group: there the lights changing
+# together matters more.
+BACKGROUND_MIN_GROUP = 9
+
+# Gap between the extra commands the interceptor sends after the one it
+# rewrites, so they don't all queue at the coordinator at once.
+FANOUT_STAGGER = 0.15
+
 
 @service("light.lock")
 def lock(lights = [],
@@ -275,15 +287,16 @@ def update(now = None, force = False, transition = 0):
     # if the light is off. Next we want to reconcile these
     # and then issue the minimal set of zigbee commands
     target_states = {}
-    for name, state in managed_lights.items():
-        if state["latch"] or not(current_states.get(name, (None, None))[0]):
+    for name, ml in managed_lights.items():
+        if ml["latch"] or not(current_states.get(name, (None, None))[0]):
             continue # we don't interfere while latched, or turn on what's off
-        elif state["lock"]:
-            target_states[name] = state["lock"] # we respect the lock state
+        elif ml["lock"]:
+            target_states[name] = ml["lock"] # we respect the lock state
         else:
-            target_states[name] = set_states[state["lightset"]] # or the set state
+            target_states[name] = set_states[ml["lightset"]] # or the set state
 
-    actions = reconcile(current_states, target_states)
+    actions = reconcile(current_states, target_states,
+                        min_group = 2 if force else BACKGROUND_MIN_GROUP)
 
     log.debug(f"AIM FOR {target_states} execute {actions}")
 
@@ -305,7 +318,7 @@ def update(now = None, force = False, transition = 0):
         task.sleep(0.4)
 
 @pyscript_compile
-def reconcile(current_states, target_states):
+def reconcile(current_states, target_states, min_group = 2):
     (g2l, l2g) = zha_group_map()
     actions = {}
     action_entity = {}
@@ -336,7 +349,7 @@ def reconcile(current_states, target_states):
                 # is it better to use it or not?
                 # this is how many distinct actions we already have for these lights
                 cur = len(set([action_entity[l] for l in ls if l in action_entity]))
-                if cur > 1:
+                if cur >= min_group:
                     for l in ls:
                         action_entity[l] = g
                         actions[g] = list(states)[0]
@@ -495,13 +508,13 @@ async def intercept(call, data):
         
 @pyscript_compile
 async def intercept_on(data, expanded_entities):
-    global lighsets, managed_lights, context
+    global lightsets, managed_lights, context
     # does it affect our entities?
     params = data["params"]
     latches =  ATTR_BRIGHTNESS in params \
         or ATTR_BRIGHTNESS_PCT in params \
         or ATTR_BRIGHTNESS_STEP_PCT in params \
-        or ATTR_BRIGHTNESS_PCT in params \
+        or ATTR_BRIGHTNESS_STEP in params \
         or ATTR_COLOR_TEMP_KELVIN in params \
         or ATTR_RGB_COLOR in params \
         or ATTR_HS_COLOR in params \
@@ -577,14 +590,14 @@ async def intercept_on(data, expanded_entities):
                     params[ATTR_TRANSITION]+0.1
                 )
             # extra actions:
-            for (entity, action) in actions[1:]:
+            for (i, (entity, action)) in enumerate(actions[1:]):
                 call_data = params | {ATTR_ENTITY_ID: [entity]}
                 if type(action) is tuple:
                     call_data = call_data | {
                         ATTR_BRIGHTNESS: action[0],
                         ATTR_COLOR_TEMP_KELVIN: action[1]
                     }
-                turn_on(call_data)
+                turn_on(call_data, delay = (i + 1) * FANOUT_STAGGER)
                 
 @pyscript_compile
 def turn_on(data, delay = 0):
@@ -639,6 +652,8 @@ def cleanup():
     interceptors = []
 
 
+BRIGHTNESS_FROM_OFF = 25
+
 @service('light.change_brightness')
 def change(lights = [], delta_brightness = 0):
     """yaml
@@ -660,27 +675,38 @@ fields:
             max: 100
     """
 
-    ## todo optimise
-    tgt = []
-    br = None
-    current_state = {}
-    target_state = {}
-    for e in zha_expand(lights):
-        cur = state.get(e)
-        if cur == 'on':
-            tgt.append(e)
-            cur = float(cur.brightness)
+    try:
+        br = None
+        current_state = {}
+        target_state = {}
+        for e in zha_expand(lights):
+            if state.get(e) != 'on':
+                continue
+            cur = state.getattr(e).get(ATTR_BRIGHTNESS)
+            if cur is None:
+                continue # on/off only light
+            cur = float(cur)
             current_state[e] = cur
-            if not(br):
+            if br is None:
                 br = cur
             elif delta_brightness < 0:
                 br = min(br, cur)
             else:
                 br = max(br, cur)
-    t = float(br) + float(delta_brightness)
-    for e in current_state:
-        target_state[e] = t
-    actions = reconcile(current_state, target_state)
-    if len(actions):
-        light.turn_on(entity_id = list(actions.keys()),
-                      brightness = t)
+
+        if br is None:
+            # nothing on: brightening turns the lights on dim
+            # (explicit brightness, so it latches)
+            if delta_brightness > 0:
+                light.turn_on(entity_id = lights, brightness = BRIGHTNESS_FROM_OFF)
+            return
+
+        t = min(255, max(1, int(br + float(delta_brightness))))
+        for e in current_state:
+            target_state[e] = t
+        actions = reconcile(current_state, target_state)
+        if len(actions):
+            light.turn_on(entity_id = list(actions.keys()),
+                          brightness = t)
+    except Exception as e:
+        log.error(f"change_brightness {lights} {delta_brightness}: {e}")
