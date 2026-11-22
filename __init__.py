@@ -63,6 +63,17 @@ BACKGROUND_MIN_GROUP = 9
 # rewrites, so they don't all queue at the coordinator at once.
 FANOUT_STAGGER = 0.15
 
+# Lightset targets move in steps too small to see, and a light counts as
+# already there when it is within the tolerance. Bulbs store colour
+# temperature in mireds and report brightness slightly off what was sent
+# (3640 K comes back as 3649 K, 255 as 253), so without the tolerance an
+# exact comparison never matches and every update re-sends to every light.
+# Each step must be bigger than its tolerance, or a step would never send.
+BRIGHTNESS_STEP = 4
+MIRED_STEP = 5
+BRIGHTNESS_TOLERANCE = 2
+MIRED_TOLERANCE = 2
+
 
 @service("light.lock")
 def lock(lights = [],
@@ -257,8 +268,8 @@ def update(now = None, force = False, transition = 0):
         times = list(times)
         times[0] = now
         times = tuple(times)
-    set_states = {name:(curve(times, parameters["brightness"]),
-                        20*round(curve(times, parameters["temperature"]) / 20))
+    set_states = {name:quantise(curve(times, parameters["brightness"]),
+                                curve(times, parameters["temperature"]))
                   for (name, parameters) in lightsets.items()}
 
     changed = False
@@ -326,7 +337,7 @@ def reconcile(current_states, target_states, min_group = 2):
     for (entity, tgt) in sorted(target_states.items(),
                                 key = lambda x : -len(g2l.get(x[0], []))):
         for entity in g2l.get(entity, [entity]):
-            if current_states.get(entity, None) != tgt:
+            if not same_state(current_states.get(entity, None), tgt):
                 actions[entity] = tgt
                 action_entity[entity] = entity
             elif entity in actions:
@@ -344,15 +355,19 @@ def reconcile(current_states, target_states, min_group = 2):
         relevant_groups = list(sorted(relevant_groups, key= lambda g:len(g2l[g])))
         for g in relevant_groups:
             ls = g2l.get(g, set())
-            states = set([target_states.get(l, current_states.get(l, None)) for l in ls])
-            if len(states) == 1: # can use group
+            states = [target_states.get(l, current_states.get(l, None)) for l in ls]
+            # aim for a target if one is pending, as members within
+            # tolerance of it count as matching
+            aim = next((target_states[l] for l in ls if l in target_states),
+                       states[0] if states else None)
+            if states and all(same_state(s, aim) for s in states): # can use group
                 # is it better to use it or not?
                 # this is how many distinct actions we already have for these lights
                 cur = len(set([action_entity[l] for l in ls if l in action_entity]))
                 if cur >= min_group:
                     for l in ls:
                         action_entity[l] = g
-                        actions[g] = list(states)[0]
+                        actions[g] = aim
         actions_2 = {}
         for e,a in actions.items():
             if e in action_entity:
@@ -360,7 +375,27 @@ def reconcile(current_states, target_states, min_group = 2):
         actions = actions_2
 
     return actions
-        
+
+@pyscript_compile
+def quantise(brightness, kelvin):
+    brightness = min(255, max(1, BRIGHTNESS_STEP * round(brightness / BRIGHTNESS_STEP)))
+    mired = MIRED_STEP * round(1000000 / kelvin / MIRED_STEP)
+    return (brightness, round(1000000 / mired))
+
+@pyscript_compile
+def same_state(a, b):
+    """Equal, or (brightness, kelvin) pairs that look the same."""
+    if not (isinstance(a, tuple) and isinstance(b, tuple)):
+        return a == b
+    (ab, ak), (bb, bk) = a, b
+    if ab is None or bb is None:
+        if ab != bb: return False
+    elif abs(ab - bb) > BRIGHTNESS_TOLERANCE:
+        return False
+    if ak is None or bk is None:
+        return ak == bk
+    return abs(1000000 / ak - 1000000 / bk) <= MIRED_TOLERANCE
+
 def curve(times, params):
     now, sunrise, noon, sunset = times
     (k, x, minimum, maximum) = params
