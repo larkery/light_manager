@@ -765,10 +765,11 @@ fields:
         log.error(f"change_brightness {lights} {delta_brightness}: {e}")
 
 # light.toggle flips each target on its own, so a mix of on and off lights
-# stays a mix. This treats the targets as one: if any member (looking inside
-# ZHA groups) is on, they all go off, otherwise they all come on. The
-# turn_on/turn_off go through the interceptor, so managed lights get their
-# usual brightness.
+# stays a mix. This treats the targets as one: if any is on, they all go
+# off, otherwise they all come on. A ZHA group already reads 'on' when any
+# member is, so groups need no looking inside. The turn_on/turn_off go
+# through the interceptor, so managed lights get their usual brightness.
+# (pyscript can't run generator expressions, hence the list.)
 @service('light.toggle_together')
 def toggle_together(lights = [], transition = None):
     """yaml
@@ -796,7 +797,7 @@ fields:
     data = {ATTR_ENTITY_ID: list(lights)}
     if transition is not None:
         data[ATTR_TRANSITION] = transition
-    if any(state.get(e) == STATE_ON for e in zha_expand(lights)):
+    if any([state.get(e) == STATE_ON for e in lights]):
         light.turn_off(**data)
     else:
         light.turn_on(**data)
