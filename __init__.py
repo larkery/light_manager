@@ -316,6 +316,11 @@ def update(now = None, force = False, transition = 0):
     log.debug(f"AIM FOR {target_states} execute {actions}")
 
     for (entity, (brightness, temperature)) in actions.items():
+        # current_states is a snapshot, and these sends are paced, so a light
+        # may have been turned off since; a brightness command would turn it
+        # back on. Look again just before sending.
+        if brightness and not any_on(entity):
+            continue
         # can I use context here??
         if brightness:
             turn_on({
@@ -331,6 +336,15 @@ def update(now = None, force = False, transition = 0):
                 context=context
             )
         task.sleep(0.4)
+
+@pyscript_compile
+def any_on(entity):
+    """Is the light, or any member if it's a ZHA group, on right now?"""
+    for e in zha_expand([entity]):
+        s = hass.states.get(e)
+        if s and s.state == STATE_ON:
+            return True
+    return False
 
 @pyscript_compile
 def reconcile(current_states, target_states, min_group = USER_MIN_GROUP):
