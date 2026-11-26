@@ -763,3 +763,40 @@ fields:
                           brightness = t)
     except Exception as e:
         log.error(f"change_brightness {lights} {delta_brightness}: {e}")
+
+# light.toggle flips each target on its own, so a mix of on and off lights
+# stays a mix. This treats the targets as one: if any member (looking inside
+# ZHA groups) is on, they all go off, otherwise they all come on. The
+# turn_on/turn_off go through the interceptor, so managed lights get their
+# usual brightness.
+@service('light.toggle_together')
+def toggle_together(lights = [], transition = None):
+    """yaml
+name: Toggle lights together
+description: Turn all the lights off if any of them is on, otherwise turn them all on.
+fields:
+    lights:
+        required: true
+        selector:
+            entity:
+                filter:
+                    domain: light
+                multiple: true
+    transition:
+        required: false
+        selector:
+            number:
+                min: 0
+                max: 300
+                step: 0.1
+                unit_of_measurement: seconds
+    """
+    if isinstance(lights, str):
+        lights = [lights]
+    data = {ATTR_ENTITY_ID: list(lights)}
+    if transition is not None:
+        data[ATTR_TRANSITION] = transition
+    if any(state.get(e) == STATE_ON for e in zha_expand(lights)):
+        light.turn_off(**data)
+    else:
+        light.turn_on(**data)
