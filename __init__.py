@@ -463,7 +463,8 @@ def zha_group_members(ref, domain):
 # group's group_info, ~70 ms on the event loop, which held up every
 # intercepted call (twice: zha_expand and reconcile). It's rebuilt each
 # minute (refresh_zha_group_map), so group membership changes show within
-# a minute.
+# a minute. Not at startup: ZHA's groups may not be there yet, and a map
+# without them sent every group as one multicast until the next refresh.
 zha_group_maps = None
 
 @pyscript_compile
@@ -473,7 +474,7 @@ def zha_group_map():
         zha_group_maps = build_zha_group_map()
     return zha_group_maps
 
-@time_trigger("startup", "cron(* * * * *)")
+@time_trigger("cron(* * * * *)")
 def refresh_zha_group_map():
     global zha_group_maps
     zha_group_maps = build_zha_group_map()
