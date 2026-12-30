@@ -473,7 +473,11 @@ def zha_group_map():
     global zha_group_maps
     if zha_group_maps is None:
         zha_group_maps = build_zha_group_map()
-    return zha_group_maps
+    # Copies: callers index these defaultdicts, which inserts empty sets
+    # (zha_expand's g2l[e] for a plain light), and an empty set in the
+    # shared map made reconcile skip that light from then on.
+    g2l, l2g = zha_group_maps
+    return (defaultdict(set, g2l), defaultdict(set, l2g))
 
 @time_trigger("cron(* * * * *)")
 def refresh_zha_group_map():
