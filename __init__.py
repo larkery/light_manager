@@ -64,10 +64,11 @@ BACKGROUND_MIN_GROUP = 16
 USER_MIN_GROUP = 4
 
 # Gap between the extra commands the interceptor sends after the one it
-# rewrites, so they don't all queue at the coordinator at once. zigpy
-# limits the requests in flight itself, so this only spreads them a
-# little; at 50 ms the last of a 9-light set waited 400 ms.
-FANOUT_STAGGER = 0.015
+# rewrites. 0: they all go at once, and zigpy queues them at the
+# coordinator (it limits the requests in flight itself), which sends one
+# frame at a time anyway. It was 50 ms, when the last of a 9-light set
+# waited 400 ms.
+FANOUT_STAGGER = 0
 
 # Lightset targets move in steps too small to see, and a light counts as
 # already there when it is within the tolerance. Bulbs store colour
