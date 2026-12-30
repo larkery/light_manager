@@ -64,8 +64,10 @@ BACKGROUND_MIN_GROUP = 16
 USER_MIN_GROUP = 4
 
 # Gap between the extra commands the interceptor sends after the one it
-# rewrites, so they don't all queue at the coordinator at once.
-FANOUT_STAGGER = 0.05
+# rewrites, so they don't all queue at the coordinator at once. zigpy
+# limits the requests in flight itself, so this only spreads them a
+# little; at 50 ms the last of a 9-light set waited 400 ms.
+FANOUT_STAGGER = 0.015
 
 # Lightset targets move in steps too small to see, and a light counts as
 # already there when it is within the tolerance. Bulbs store colour
@@ -457,9 +459,27 @@ def zha_group_members(ref, domain):
             for entity in member.get("device",{}).get("entities",[])
             if entity["entity_id"].startswith(domain)]
 
-# maybe I should be caching this
+# The map is cached: building it walks every ZHA entity and builds each
+# group's group_info, ~70 ms on the event loop, which held up every
+# intercepted call (twice: zha_expand and reconcile). It's rebuilt each
+# minute (refresh_zha_group_map), so group membership changes show within
+# a minute.
+zha_group_maps = None
+
 @pyscript_compile
 def zha_group_map():
+    global zha_group_maps
+    if zha_group_maps is None:
+        zha_group_maps = build_zha_group_map()
+    return zha_group_maps
+
+@time_trigger("startup", "cron(* * * * *)")
+def refresh_zha_group_map():
+    global zha_group_maps
+    zha_group_maps = build_zha_group_map()
+
+@pyscript_compile
+def build_zha_group_map():
     g2l = defaultdict(set)
     l2g = defaultdict(set)
     for refs in hass.data['zha'].gateway_proxy.ha_entity_refs.values():
